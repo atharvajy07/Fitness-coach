@@ -6,10 +6,11 @@ import { SRC } from './sources.js';
 import { load } from './state.js';
 import { coach } from './coach.js';
 import { $, $$, esc, fmt, int, signed, num, EST, JC, toast, copyText } from './ui.js';
-import { viewFood, setRefresh, ctx, macroMeters, waterCard, bindWater } from './food-ui.js';
+import { viewWeek, weekCard } from './week.js';
+import { viewFood, setRefresh, ctx, macroMeters } from './food-ui.js';
 
 // Bump together with VERSION in sw.js on every release.
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 // ---------- shared pieces ----------
 
@@ -152,7 +153,7 @@ async function viewToday(el) {
       ${macroMeters(s, N.dayTotal(s, today))}
       <div class="mealrow">${meals.map(([m, name, n]) => `<button class="mealbtn" data-meal="${m}"><b>${name}</b><span>${n.kcal ? `${int(n.kcal)} kcal · ${int(n.protein_g)} g P` : '+ Add'}</span></button>`).join('')}</div>
     </section>
-    ${waterCard(s, today)}
+    ${needsSetup ? '' : weekCard(s, today)}
     <section class="card">
       <h2>Log weight</h2>
       <form id="qw" class="row">
@@ -179,7 +180,6 @@ async function viewToday(el) {
       <p class="src">Protein timing: about 20–40 g per meal, every 3–4 hours (${SRC.issn.short}).</p>
     </section>
     ${backupDue ? `<section class="card warn"><b>Back up your data.</b> ${daysSinceBackup == null ? 'No backup yet.' : `Last backup ${daysSinceBackup} days ago.`} Weekly is a sensible habit ${JC}. <a href="#data">Back up →</a></section>` : ''}`;
-  bindWater(el, s, today);
   $$('[data-meal]', el).forEach((b) => { b.onclick = () => { Object.assign(ctx, { date: today, meal: b.dataset.meal, mode: 'log' }); location.hash = '#food/add'; }; });
 
   $('#qw', el).onsubmit = async (e) => {
@@ -284,7 +284,6 @@ async function applyRecords(records) {
       const t = { ...s.targets };
       if (f.kcal != null) t.kcal = Math.round(f.kcal);
       if (f.protein_min != null) { t.protein_min = f.protein_min; t.protein_max = f.protein_max; }
-      if (f.water_ml != null) t.waterMl = f.water_ml;
       if (f.src) t.src = f.src;
       t.setOn = C.todayISO();
       await db.setSetting('targets', t);
@@ -483,11 +482,9 @@ async function viewProfile(el) {
           <label class="span2">Calories (kcal/day)<input name="kcal" type="number" inputmode="numeric" min="1000" max="5000" value="${t.kcal ?? ''}"></label>
           <label>Protein from (g)<input name="protein_min" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_min ?? ''}"></label>
           <label>Protein to (g)<input name="protein_max" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_max ?? ''}"></label>
-          <label>Water, drinks (ml/day)<input name="waterMl" type="number" inputmode="numeric" min="500" max="6000" value="${t.waterMl}"></label>
-          <label>Goal weight (kg)<input name="goalKg" type="number" inputmode="decimal" step="any" min="40" max="200" value="${t.goalKg ?? ''}" placeholder="optional"></label>
+          <label class="span2">Goal weight (kg)<input name="goalKg" type="number" inputmode="decimal" step="any" min="40" max="200" value="${t.goalKg ?? ''}" placeholder="optional"></label>
           <label class="span2">Where these targets came from<input name="src" type="text" value="${esc(t.src || '')}" placeholder="e.g. agreed with coach, Dec 2026"></label>
         </div>
-        <p class="src">Water: ${SRC.efsa.short} gives 2.5 L a day for men, counting the water in food. ${N.WATER_DEFAULT} ml from drinks is a ${JC}; drink more on hot or training days.</p>
         <div id="est" class="est"></div>
       </section>
       <button class="btn wide">Save</button>
@@ -506,7 +503,7 @@ async function viewProfile(el) {
     lo ??= hi; hi ??= lo;
     return {
       profile: { dob: d.dob || null, sex: d.sex || null, heightCm: num(d.heightCm), activity: d.activity || null },
-      targets: { ...t, kcal: num(d.kcal), protein_min: lo, protein_max: hi, waterMl: num(d.waterMl) ?? N.WATER_DEFAULT, goalKg: num(d.goalKg), src: d.src.trim() || null },
+      targets: { ...t, kcal: num(d.kcal), protein_min: lo, protein_max: hi, goalKg: num(d.goalKg), src: d.src.trim() || null },
     };
   };
   const update = () => {
@@ -522,7 +519,6 @@ async function viewProfile(el) {
     if (profile.heightCm != null && !(profile.heightCm >= 100 && profile.heightCm <= 250)) return toast('Height must be 100–250 cm', true);
     if (targets.kcal != null && !(targets.kcal >= 1000 && targets.kcal <= 5000)) return toast('Calories must be 1000–5000', true);
     if (targets.protein_min != null && (targets.protein_min < 20 || targets.protein_max > 400 || targets.protein_min > targets.protein_max)) return toast('Check the protein range', true);
-    if (!(targets.waterMl >= 500 && targets.waterMl <= 6000)) return toast('Water must be 500–6000 ml', true);
     if (targets.goalKg != null && !(targets.goalKg >= 40 && targets.goalKg <= 200)) return toast('Goal weight must be 40–200 kg', true);
     const changed = targets.kcal !== t.kcal || targets.protein_min !== t.protein_min || targets.protein_max !== t.protein_max;
     if (changed) targets.setOn = C.todayISO();
@@ -535,12 +531,12 @@ async function viewProfile(el) {
 
 // ---------- routing & app shell ----------
 
-const VIEWS = { today: viewToday, food: viewFood, weight: viewWeight, data: viewData, profile: viewProfile };
+const VIEWS = { today: viewToday, week: async (el, args) => viewWeek(el, await load(), args, VERSION), food: viewFood, weight: viewWeight, data: viewData, profile: viewProfile };
 
 async function route() {
   const [first, ...args] = location.hash.slice(1).split('/');
   const name = VIEWS[first] ? first : 'today', key = [name, ...args].join('/');
-  $$('.tabs a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + name));
+  $$('.tabs a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + (name === 'week' ? 'today' : name)));
   const main = $('#main');
   const scroll = main.dataset.view === key ? window.scrollY : 0;
   main.dataset.view = key;

@@ -6,7 +6,7 @@ import { load } from './state.js';
 import { SRC } from './sources.js';
 import { $, $$, esc, int, fmt, num, EST, toast, meter } from './ui.js';
 import { viewLabel } from './label-ui.js';
-import { viewRecipes, viewRecipe, viewPlan, viewWeek } from './food-more.js';
+import { viewRecipes, viewRecipe, viewPlan } from './food-more.js';
 
 // What the add screens are working on. `mode` is 'log' or 'plan'.
 export const ctx = { date: null, meal: null, mode: 'log', preset: null };
@@ -33,7 +33,7 @@ export async function viewFood(el, [sub, a, b]) {
   if (sub === 'recipes') return viewRecipes(el, s);
   if (sub === 'recipe') return viewRecipe(el, s, a, b);
   if (sub === 'plan') { ctx.mode = 'plan'; return viewPlan(el, s); }
-  if (sub === 'week') return viewWeek(el, s);
+  if (sub === 'week') { location.replace('#week'); return; }
   ctx.mode = 'log';
   return viewDay(el, s);
 }
@@ -79,30 +79,6 @@ export function microTable(s, tot) {
   <p class="src">“≥” means some foods have no published value, so the real amount is at least this. Aims: ${SRC.rda.short} (fibre, minerals, B12), ${SRC.dgi.short} (added sugar), ${SRC.who.short} (sodium).${L.iron_mg ? '' : ' Mineral aims appear when your profile says male, because only the men’s figures were checked for this app.'}</p>`;
 }
 
-export function waterCard(s, date) {
-  const ml = N.waterOn(s, date), t = s.targets.waterMl;
-  return `<section class="card" id="water">
-    ${meter({ label: '<b>Water</b>', value: ml, max: t, text: `<b>${int(ml)}</b> / ${int(t)} ml${ml >= t ? ' ✓' : ''}` })}
-    <div class="row"><button class="btn ghost small grow" data-ml="250">+ 250</button><button class="btn ghost small grow" data-ml="500">+ 500</button>
-    <button class="btn ghost small grow" data-ml="ask">Other</button><button class="btn ghost small" data-ml="undo" aria-label="Undo last drink" ${ml ? '' : 'disabled'}>Undo</button></div></section>`;
-}
-export function bindWater(el, s, date) {
-  $('#water', el).onclick = async (e) => {
-    const b = e.target.closest('[data-ml]');
-    if (!b) return;
-    if (b.dataset.ml === 'undo') {
-      const last = s.water.filter((w) => w.date === date).pop();
-      if (last) await db.del('water', last.id);
-    } else {
-      const ml = b.dataset.ml === 'ask' ? num(prompt('How many ml?')) : Number(b.dataset.ml);
-      if (ml == null) return;
-      if (!(ml > 0 && ml <= 3000)) return toast('Enter 1–3000 ml', true);
-      await db.add('water', { date, time: C.nowTime(), ml: Math.round(ml) });
-    }
-    refresh();
-  };
-}
-
 // ---------- the day ----------
 
 function mealCard(m, label, es, plan, eaten) {
@@ -117,19 +93,18 @@ function mealCard(m, label, es, plan, eaten) {
 
 function viewDay(el, s) {
   const date = ctx.date, today = C.todayISO();
-  const es = N.entriesOn(s, date), tot = N.sum(es), plan = N.planFor(s, date), planned = N.sum(plan).n;
+  const es = N.entriesOn(s, date), tot = N.sum(es), plan = N.planOf(s, date), planned = N.sum(plan).n;
   const day = s.days.find((d) => d.date === date) || { date };
   const name = date === today ? 'Today' : date === C.addDays(today, -1) ? 'Yesterday' : C.prettyDate(date);
   const eaten = N.eatenPlan(plan, es);
 
   el.innerHTML = `
-    <header class="top"><h1>Food</h1><nav class="subnav"><a href="#food/recipes">Recipes</a><a href="#food/plan">Plan</a><a href="#food/week">7 days</a></nav></header>
+    <header class="top"><h1>Food</h1><nav class="subnav"><a href="#food/recipes">Recipes</a><a href="#food/plan">Plan</a><a href="#week">Week</a></nav></header>
     <div class="daynav"><button data-go="-1" aria-label="Previous day">‹</button><label>${esc(name)}<input type="date" value="${date}" max="${today}" aria-label="Pick a day"></label><button data-go="1" aria-label="Next day" ${date >= today ? 'disabled' : ''}>›</button></div>
     <section class="card">${macroMeters(s, tot)}
       ${plan.length ? `<p class="src">Plan for the day: ${kp(planned)}. ${eaten.size} of ${plan.length} planned items eaten.</p>` : ''}
       <details><summary>Fibre, sugar and minerals</summary>${microTable(s, tot)}</details></section>
     ${Object.entries(N.MEALS).map(([m, label]) => mealCard(m, label, es, plan, eaten)).join('')}
-    ${waterCard(s, date)}
     <section class="card">
       <label class="check"><input type="checkbox" id="done" ${day.done ? 'checked' : ''} ${es.length ? '' : 'disabled'}><span><b>Everything is logged for this day</b><br><small>Only closed days count in your averages and measured maintenance.</small></span></label>
       <label class="mt">Note for the Sunday review<input id="note" type="text" maxlength="200" value="${esc(day.note || '')}" placeholder="e.g. ate out, travelling, poor sleep"></label>
@@ -142,14 +117,19 @@ function viewDay(el, s) {
   $$('[data-eat]', el).forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
-      const { id, days, ...rest } = s.plan.find((x) => x.id === Number(b.dataset.eat));
+      const { id, days, ...rest } = plan.find((x) => x.id === Number(b.dataset.eat));
       await db.add('log', { ...rest, date, time: date === today ? C.nowTime() : null, planId: id });
       refresh();
     };
   });
-  bindWater(el, s, date);
   // The note may be saved while this screen stays open, so both controls write the same `day` object.
-  $('#done', el).onchange = async (e) => { day.done = e.target.checked; await db.put('days', day); toast(day.done ? 'Day closed' : 'Day reopened'); refresh(); };
+  $('#done', el).onchange = async (e) => {
+    day.done = e.target.checked;
+    if (day.done) day.plan ??= N.planFor(s, date);
+    else if (date === today) delete day.plan; // today's plan can still change
+    await db.put('days', day); toast(day.done ? 'Day closed' : 'Day reopened');
+    refresh();
+  };
   $('#note', el).onchange = async (e) => { day.note = e.target.value.trim() || null; await db.put('days', day); toast('Note saved'); };
 }
 

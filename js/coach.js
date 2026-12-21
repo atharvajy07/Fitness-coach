@@ -25,7 +25,7 @@ export function proteinIdeas(state, kcalLeft, need) {
   return c.filter((i) => i.x.protein_g >= Math.min(8, need) && i.x.kcal <= Math.max(kcalLeft, 150))
     .sort((a, b) => density(b) - density(a)).slice(0, 3);
 }
-const ideasText = (ideas) => ideas.map((i) => `<a href="#food/item/${i.id}">${esc(i.text)}</a> (${Math.round(i.x.protein_g)} g)`).join(', ');
+export const ideasText = (ideas) => ideas.map((i) => `<a href="#food/item/${i.id}">${esc(i.text)}</a> (${Math.round(i.x.protein_g)} g)`).join(', ');
 
 export function coach(state, today, time) {
   const h = Number(time.slice(0, 2)) + Number(time.slice(3)) / 60;
@@ -58,9 +58,6 @@ export function coach(state, today, time) {
   }
   if (d.sugar_added_g > L.sugar_added_g.max) say(3, 'warn', `Added sugar is ${Math.round(d.sugar_added_g)} g. Stay under ${L.sugar_added_g.max} g, 5% of your calories (${SRC.dgi.short}).`);
   if (d.sodium_mg > L.sodium_mg.max) say(3, 'warn', `Sodium is ${int(d.sodium_mg)} mg, over the ${int(L.sodium_mg.max)} mg limit (${SRC.who.short}). If tomorrow’s weigh-in jumps, that’s likely water, not fat.`);
-
-  const w = N.waterOn(state, today), pace = t.waterMl * Math.min(1, Math.max(0, (h - 7) / 14));
-  if (w < pace - 500) say(4, 'warn', `Water: ${int(w)} of ${int(t.waterMl)} ml. Drink a glass now.`);
 
   const y = addDays(today, -1);
   if (state.log.some((e) => e.date <= y) && !N.isDone(state, y)) {

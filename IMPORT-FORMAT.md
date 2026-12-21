@@ -34,7 +34,6 @@ Replaces the daily targets. Give only the fields that change.
 |---|---|
 | kcal | calories per day, 1000–5000 |
 | protein_min, protein_max | grams of protein per day, 20–400 (one alone sets both) |
-| water_ml | water target from drinks, ml per day, 500–6000 |
 | src | where the target comes from, e.g. `Mifflin-St Jeor estimate minus 500 kcal, agreed 2026-12-15` |
 
 `FC1|TARGET|kcal=2000|protein_min=110|protein_max=130|src=agreed with coach 2026-01-31`
@@ -110,4 +109,4 @@ The app rejects SCALE lines with a message for now.
 
 ## Export week (app → Claude)
 
-On the Data tab, "Export week" produces plain text starting with `FC1 WEEK EXPORT`: the week's dates, the targets with their sources, each day's weight, the 7-day average, the change compared with the week before, and the target rate. It also lists every day's food by meal with amounts, water, notes, planned items not eaten, and the daily averages against the aims. Days not ticked as fully logged are marked `open` and left out of the averages. Workouts and smart-scale readings are added in later phases. Paste it into a Fitness Coach chat and ask for the Sunday review.
+On the Data tab, "Export week" produces plain text starting with `FC1 WEEK EXPORT`: the week's dates, the targets with their sources, each day's weight, the 7-day average, the change compared with the week before, and the target rate. It also lists every day's food by meal with amounts, notes, planned items not eaten, and the daily averages against the aims. Days not ticked as fully logged are marked `open` and left out of the averages. Workouts and smart-scale readings are added in later phases. Paste it into a Fitness Coach chat and ask for the Sunday review.

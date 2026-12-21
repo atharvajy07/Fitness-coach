@@ -1,6 +1,7 @@
 // All app data lives in IndexedDB on the phone. Nothing is sent anywhere.
 const NAME = 'fitness-coach';
 const DB_VERSION = 2;
+// 'water' is no longer used (removed in 0.3.0); it stays so older backups still restore.
 export const STORES = ['settings', 'weights', 'foods', 'log', 'recipes', 'water', 'plan', 'days'];
 
 let dbp;

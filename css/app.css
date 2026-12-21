@@ -178,3 +178,7 @@ summary { color: var(--accent); cursor: pointer; padding: 6px 0; font-size: 15px
 .facts label span { flex: 1; }
 .facts input { width: 96px; flex: none; text-align: right; }
 .facts small { width: 58px; color: var(--muted); }
+.weekcard { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); text-decoration: none; }
+.weekcard small { color: var(--muted); font-size: 14px; }
+.weekcard > span:last-child { font-size: 24px; color: var(--muted); }
+.micro td a { color: var(--text); text-decoration-color: var(--muted); text-underline-offset: 3px; }

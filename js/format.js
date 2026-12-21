@@ -32,12 +32,11 @@ export const TYPES = {
     },
   },
   TARGET: {
-    fields: { kcal: 'num', protein_min: 'num', protein_max: 'num', water_ml: 'num', src: 'text', note: 'text' },
+    fields: { kcal: 'num', protein_min: 'num', protein_max: 'num', src: 'text', note: 'text' },
     required: [],
     defaults: (f) => { f.protein_min ??= f.protein_max; f.protein_max ??= f.protein_min; },
     check: (f) => {
-      if (f.kcal == null && f.protein_min == null && f.water_ml == null) return 'needs kcal, protein_min / protein_max or water_ml';
-      if (f.water_ml != null && (f.water_ml < 500 || f.water_ml > 6000)) return 'water_ml must be between 500 and 6000';
+      if (f.kcal == null && f.protein_min == null) return 'needs kcal or protein_min / protein_max';
       if (f.kcal != null && (f.kcal < 1000 || f.kcal > 5000)) return 'kcal must be between 1000 and 5000';
       if (f.protein_min != null && (f.protein_min < 20 || f.protein_max > 400)) return 'protein must be between 20 and 400 g';
       if (f.protein_min > f.protein_max) return 'protein_min is bigger than protein_max';
@@ -154,7 +153,6 @@ export function describe({ type, f }) {
     const bits = [];
     if (f.kcal != null) bits.push(`${f.kcal} kcal/day`);
     if (f.protein_min != null) bits.push(`protein ${range(f.protein_min, f.protein_max)} g/day`);
-    if (f.water_ml != null) bits.push(`water ${f.water_ml} ml/day`);
     return `New targets: ${bits.join(', ')}${f.src ? ` (${f.src})` : ''}`;
   }
   if (type === 'FOOD') {
@@ -181,7 +179,7 @@ export function proteinText(targets, ref) {
   return s;
 }
 
-// Food part of the week export: every day with its items, then averages, plan and water.
+// Food part of the week export: every day with its items, then averages and plan.
 function foodWeek(L, state, start, asOf) {
   const { targets: t, profile } = state;
   const line = (n, part = []) => `${Math.round(n.kcal)} kcal, protein ${Math.round(n.protein_g ?? 0)} g, carbs ${part.includes('carb_g') ? '≥' : ''}${Math.round(n.carb_g ?? 0)} g, fat ${part.includes('fat_g') ? '≥' : ''}${Math.round(n.fat_g ?? 0)} g, fibre ${part.includes('fibre_g') ? '≥' : ''}${Math.round(n.fibre_g ?? 0)} g`;
@@ -191,24 +189,23 @@ function foodWeek(L, state, start, asOf) {
     const d = addDays(start, i);
     if (d > asOf) break;
     const es = N.entriesOn(state, d), day = state.days.find((x) => x.date === d);
-    const w = N.waterOn(state, d);
     if (!es.length) {
-      L.push(`${prettyDate(d, true)}: nothing logged${w ? `, water ${w} ml` : ''}${day?.note ? `. Note: ${day.note}` : ''}`);
+      L.push(`${prettyDate(d, true)}: nothing logged${day?.note ? `. Note: ${day.note}` : ''}`);
       continue;
     }
     anyLog = true;
     const x = N.sum(es);
-    L.push(`${prettyDate(d, true)} (${day?.done ? 'closed' : 'open'}): ${line(x.n, x.part)}, water ${w} ml${day?.note ? `. Note: ${day.note}` : ''}`);
+    L.push(`${prettyDate(d, true)} (${day?.done ? 'closed' : 'open'}): ${line(x.n, x.part)}${day?.note ? `. Note: ${day.note}` : ''}`);
     for (const [m, label] of Object.entries(N.MEALS)) {
       const me = es.filter((e) => e.meal === m);
       if (!me.length) continue;
       L.push(`  ${label}: ${me.map((e) => `${e.name}, ${e.text} [${Math.round(e.n.kcal)} kcal, ${e.n.protein_g == null ? '?' : Math.round(e.n.protein_g)} g P${e.est ? ', est' : ''}]`).join('; ')}`);
     }
-    const plan = N.planFor(state, d);
+    const plan = N.planOf(state, d);
     if (plan.length) {
       const got = N.eatenPlan(plan, es);
       const missed = plan.filter((p) => !got.has(p.id)).map((p) => p.name);
-      L.push(`  Current plan: ${plan.length - missed.length} of ${plan.length} items eaten${missed.length ? `; not eaten: ${missed.join(', ')}` : ''}`);
+      L.push(`  Plan: ${plan.length - missed.length} of ${plan.length} items eaten${missed.length ? `; not eaten: ${missed.join(', ')}` : ''}`);
     }
   }
   if (!anyLog) return;
@@ -219,7 +216,6 @@ function foodWeek(L, state, start, asOf) {
   L.push(line(p.avg.n, p.avg.part));
   if (t.kcal != null) L.push(`Calories vs target: ${Math.round(p.avg.n.kcal - t.kcal)} kcal/day`);
   if (t.protein_min != null) L.push(`Protein target reached on ${p.full.filter((d) => d.n.protein_g >= t.protein_min - 0.5).length} of ${p.full.length} closed days`);
-  L.push(`Water: ${Math.round(p.full.reduce((a, d) => a + d.water, 0) / p.full.length)} ml/day (target ${t.waterMl})`);
   for (const [k, l] of Object.entries(N.limits(t, profile))) {
     const [name, unit, dp] = N.NUTR[k], v = p.avg.n[k];
     L.push(`${name}: ${v == null ? 'unknown' : `${p.avg.part.includes(k) ? 'at least ' : ''}${v.toFixed(dp)} ${unit}`} (${l.max != null ? 'limit' : 'aim'} ${l.max ?? l.min} ${unit}, ${SRC[l.src].short})`);
@@ -238,7 +234,7 @@ export function weekExport(state, start, version) {
   L.push('FC1 WEEK EXPORT');
   L.push(`Week: Mon ${start} to Sun ${end}${asOf < end ? ` (in progress, up to ${asOf})` : ''}`);
   L.push(`Exported: ${today} ${nowTime()} · Fitness Coach app ${version}`);
-  L.push('Tracked so far: weight, targets, food, water, meal plan. Not tracked yet: workouts, smart scale.');
+  L.push('Tracked so far: weight, targets, food, meal plan. Not tracked yet: workouts, smart scale.');
   L.push('');
   L.push('TARGETS');
   const ref = refWeight(daily, asOf);

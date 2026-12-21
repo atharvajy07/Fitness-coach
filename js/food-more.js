@@ -1,10 +1,9 @@
-// Food tab, second level: recipes, meal plan, last 7 days.
+// Food tab, second level: recipes and the meal plan.
 import * as db from './db.js';
 import * as C from './calc.js';
 import * as N from './nutrition.js';
-import { SRC } from './sources.js';
-import { $, $$, esc, int, num, JC, toast } from './ui.js';
-import { ctx, go, redraw, top, tagFor, kp, DAY, daysText, resultRow, bindSearch, nutriList, macroMeters, microTable } from './food-ui.js';
+import { $, $$, esc, int, num, toast } from './ui.js';
+import { ctx, go, redraw, top, tagFor, kp, DAY, daysText, resultRow, bindSearch, nutriList } from './food-ui.js';
 
 // ---------- recipes ----------
 
@@ -126,22 +125,4 @@ export function viewPlan(el, s) {
     toast('Plan saved');
     redraw();
   };
-}
-
-// ---------- last 7 days ----------
-
-export function viewWeek(el, s) {
-  const today = C.todayISO(), t = s.targets, p = N.periodStats(s, C.addDays(today, -6), today);
-  const hit = p.full.filter((d) => t.protein_min != null && d.n.protein_g >= t.protein_min - 0.5).length;
-  const near = p.full.filter((d) => t.kcal != null && Math.abs(d.n.kcal - t.kcal) <= 0.1 * t.kcal).length;
-  const row = (d) => {
-    const x = p.days.find((y) => y.date === d), w = N.waterOn(s, d);
-    return `<tr><td>${C.prettyDate(d)}</td><td>${x ? int(x.n.kcal) : '–'}</td><td>${x ? int(x.n.protein_g) + ' g' : '–'}</td><td>${w ? (w / 1000).toFixed(1) + ' L' : '–'}</td><td>${!x ? 'no log' : x.done ? '<span class="v-ok">closed</span>' : 'open'}</td></tr>`;
-  };
-  el.innerHTML = `${top('Last 7 days', '#food')}
-    <section class="card"><table class="micro"><thead><tr><th>Day</th><th>kcal</th><th>Protein</th><th>Water</th><th>Log</th></tr></thead><tbody>${Array.from({ length: 7 }, (_, i) => row(C.addDays(today, -i))).join('')}</tbody></table>
-      ${p.full.length ? `<p class="mt">Closed days: ${p.full.length}. Calories within 10% of target on <b>${near}</b> ${JC}, protein reached on <b>${hit}</b>.</p>` : ''}</section>
-    <section class="card"><h2>Daily average</h2>${p.avg ? `${macroMeters(s, p.avg, true)}${microTable(s, p.avg)}
-      <p class="src">Fat: 20–35% of calories is the usual range for adults (${SRC.amdr.short}). For minerals, judge the average over weeks, not one day.</p>`
-      : '<p class="hint">Averages use only days you’ve ticked as fully logged. None in the last 7 days.</p>'}</section>`;
 }

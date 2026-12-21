@@ -25,6 +25,5 @@ Object.assign(SRC, {
   dgi: { short: 'ICMR-NIN Dietary Guidelines 2024', full: 'ICMR-NIN. Dietary Guidelines for Indians, 2024. Added sugar below 5% of daily energy for adults.' },
   who: { short: 'WHO', full: 'World Health Organization. Sodium reduction fact sheet. Adults: less than 2,000 mg sodium a day (just under a teaspoon of salt).' },
   amdr: { short: 'IOM 2005', full: 'Institute of Medicine. Dietary Reference Intakes for Energy, Carbohydrate, Fiber, Fat, Fatty Acids, Cholesterol, Protein, and Amino Acids, 2005. Fat: 20–35% of energy for adults.' },
-  efsa: { short: 'EFSA 2010', full: 'EFSA Panel on Dietetic Products, Nutrition and Allergies. Scientific Opinion on Dietary Reference Values for water. EFSA Journal 2010;8(3):1459. Men: 2.5 L a day of total water, food moisture included.' },
   hall: { short: 'Hall 2008', full: 'Hall KD. What is the required energy deficit per unit weight loss? Int J Obes 2008;32(3):573–576. The usual 32.2 MJ (about 7,700 kcal) per kg is a rule of thumb: it fits people with more body fat and overstates the deficit needed by leaner people.' },
 });

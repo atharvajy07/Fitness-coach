@@ -165,9 +165,11 @@ export function findExact(cat, text) {
 // ---------- day totals and limits ----------
 export const entriesOn = (state, date) => state.log.filter((e) => e.date === date);
 export const dayTotal = (state, date) => sum(entriesOn(state, date));
-export const waterOn = (state, date) => state.water.filter((w) => w.date === date).reduce((s, w) => s + w.ml, 0);
 export const isDone = (state, date) => !!state.days.find((d) => d.date === date)?.done;
 export const planFor = (state, date) => state.plan.filter((p) => !p.days || p.days.includes(weekday(date)));
+
+// The plan that applied on a day. Closing a day keeps a copy, so a later plan doesn't rewrite the past.
+export const planOf = (state, date) => state.days.find((d) => d.date === date)?.plan ?? planFor(state, date);
 
 // Ids of the plan items that were eaten: ticked off with "Ate it", or the same food logged by hand at that meal.
 export function eatenPlan(plan, entries) {
@@ -181,7 +183,6 @@ export function eatenPlan(plan, entries) {
   return got;
 }
 
-export const WATER_DEFAULT = 2000;
 // Daily reference amounts. `min` = reach it, `max` = stay under it.
 export function limits(targets, profile) {
   const k = targets.kcal || 2000;
@@ -204,7 +205,7 @@ export function periodStats(state, from, to) {
   const days = [];
   for (let d = from; d <= to; d = addDays(d, 1)) {
     const es = entriesOn(state, d);
-    if (es.length) days.push({ date: d, ...sum(es), done: isDone(state, d), water: waterOn(state, d) });
+    if (es.length) days.push({ date: d, ...sum(es), done: isDone(state, d) });
   }
   const full = days.filter((d) => d.done);
   const avg = full.length ? scale(sum(full), 1 / full.length) : null;

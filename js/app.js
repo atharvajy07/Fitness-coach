@@ -1,39 +1,15 @@
 import * as db from './db.js';
 import * as C from './calc.js';
 import * as F from './format.js';
+import * as N from './nutrition.js';
 import { SRC } from './sources.js';
+import { load } from './state.js';
+import { coach } from './coach.js';
+import { $, $$, esc, fmt, int, signed, num, EST, JC, toast, copyText } from './ui.js';
+import { viewFood, setRefresh, ctx, macroMeters, waterCard, bindWater } from './food-ui.js';
 
 // Bump together with VERSION in sw.js on every release.
-export const VERSION = '0.1.0';
-
-const $ = (s, root = document) => root.querySelector(s);
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = (n, d = 1) => (n == null || Number.isNaN(n) ? '–' : Number(n).toFixed(d));
-const signed = (n, d) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(d);
-const num = (v) => (v === '' || v == null ? null : Number(v));
-const EST = '<span class="tag est">estimate</span>';
-const JC = '<span class="tag jc">judgment call</span>';
-
-let toastTimer;
-function toast(msg, bad = false) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.className = 'toast show' + (bad ? ' bad' : '');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.className = 'toast'), 2800);
-}
-
-async function load() {
-  const [weights, settings, foods] = await Promise.all([db.getAll('weights'), db.getSettings(), db.getAll('foods')]);
-  return {
-    weights,
-    foods,
-    daily: C.dailyMeans(weights),
-    profile: settings.profile || {},
-    targets: { rateMin: 0.5, rateMax: 1.0, ...(settings.targets || {}) },
-    lastBackup: settings.lastBackup || null,
-  };
-}
+export const VERSION = '0.2.0';
 
 // ---------- shared pieces ----------
 
@@ -42,10 +18,10 @@ function targetsHTML(s) {
   const ref = C.refWeight(s.daily, today);
   const t = s.targets;
   const out = [];
-  if (t.kcal != null) out.push(`<p class="tline"><b>${t.kcal} kcal</b> per day</p>`);
+  if (t.kcal != null) out.push(`<p class="tline"><b>${int(t.kcal)} kcal</b> per day</p>`);
   const est = C.energyEstimate(s.profile, ref, today);
   if (est) {
-    out.push(`<p class="src">Maintenance ≈ <b>${Math.round(est.tdee)} kcal/day</b> ${EST}: resting ${Math.round(est.bmr)} kcal (${SRC.mifflin.short}) × ${est.f} (${esc(est.label)}; ${SRC.activity.short}).${
+    out.push(`<p class="src">Maintenance ≈ <b>${int(est.tdee)} kcal/day</b> ${EST}: resting ${int(est.bmr)} kcal (${SRC.mifflin.short}) × ${est.f} (${esc(est.label)}; ${SRC.activity.short}).${
       t.kcal != null ? ` Your target is ${Math.round(est.tdee - t.kcal)} kcal/day below this estimate.` : ''}</p>`);
   } else if (!ref) {
     out.push('<p class="src">Log a weigh-in to see the maintenance estimate and protein per kg.</p>');
@@ -59,12 +35,31 @@ function targetsHTML(s) {
         hi < 1.4 * ref.kg ? ` <span class="tag jc">below ISSN range: agreed starting point</span>` : ''}</p>`);
     }
   }
+  if (t.goalKg && ref && ref.kg > t.goalKg) {
+    const weeks = (pct) => Math.ceil(Math.log(t.goalKg / ref.kg) / Math.log(1 - pct / 100));
+    out.push(`<p class="tline"><b>${t.goalKg} kg</b> goal weight</p><p class="src">${(ref.kg - t.goalKg).toFixed(1)} kg to go: about ${weeks(t.rateMax)}–${weeks(t.rateMin)} weeks at ${t.rateMax}–${t.rateMin}% a week ${EST}. Expect it to slow down near the end.</p>`);
+  }
   if (t.src) out.push(`<p class="src">Targets from: ${esc(t.src)}${t.setOn ? ` (set ${esc(t.setOn)})` : ''}</p>`);
   return out.join('');
 }
 
-function chartSVG(daily, today) {
-  const DAYS = 60, W = 340, H = 170, L = 34, R = 8, T = 10, B = 22;
+// Maintenance worked out from his own food log and weigh-ins, once there is enough data.
+function measuredHTML(s) {
+  const today = C.todayISO(), t = s.targets, m = N.measuredMaintenance(s, today), ref = C.refWeight(s.daily, today);
+  if (m.need) {
+    return `<p class="src"><b>Measured maintenance</b> unlocks with ${N.MEASURE_MIN_DAYS} closed food days (you have ${m.foodDays}) between 17 and 4 days ago, plus 3 weigh-ins this week and 3 two weeks ago ${JC}. It replaces the formula with your own numbers.</p>`;
+  }
+  const rate = t.rateMin, aim = Math.round((m.tdee - N.deficitFor(ref.kg, rate)) / 50) * 50;
+  const est = C.energyEstimate(s.profile, ref, today);
+  const tooLow = est && aim < est.bmr;
+  return `<p class="tline"><b>${int(m.tdee)} kcal</b> measured maintenance ${EST}</p>
+    <p class="src">You averaged ${int(m.intake)} kcal over ${m.foodDays} closed days while your weight moved ${signed(m.kgPerWeek, 2)} kg a week, counted at 7,700 kcal per kg (${SRC.hall.short}, a rule of thumb). Missed food in the log makes this read too low.</p>
+    <p class="src">For ${rate}% a week that gives about <b>${int(aim)} kcal/day</b>.${tooLow ? ' That is below your resting energy, so don’t go there: check the log and talk it through with your coach.'
+    : t.kcal != null && Math.abs(aim - t.kcal) >= 100 ? ` <button class="linkbtn" data-usekcal="${aim}">Use ${int(aim)} as my target</button>` : ' Your target already matches.'}</p>`;
+}
+
+function chartSVG(daily, today, DAYS = 60) {
+  const W = 340, H = 170, L = 34, R = 8, T = 10, B = 22;
   const start = C.addDays(today, -(DAYS - 1));
   const pts = [], segs = [];
   let seg = [];
@@ -83,11 +78,44 @@ function chartSVG(daily, today) {
   const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
   const grid = [lo, (lo + hi) / 2, hi].map((v) =>
     `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${v.toFixed(1)}</text>`).join('');
-  const xl = [0, 30, 59].map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === 59 ? 'end' : 'middle'}">${C.prettyDate(C.addDays(start, i)).slice(4)}</text>`).join('');
+  const xl = [0, Math.round((DAYS - 1) / 2), DAYS - 1].map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === DAYS - 1 ? 'end' : 'middle'}">${C.prettyDate(C.addDays(start, i)).slice(4)}</text>`).join('');
   const lines = segs.map((s) => `<polyline class="avg" points="${s.map(([i, v]) => `${x(i)},${y(v)}`).join(' ')}"/>`).join('');
   const dots = pts.map(([i, v]) => `<circle class="pt" cx="${x(i)}" cy="${y(v)}" r="2.6"/>`).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weight, last 60 days">${grid}${xl}${lines}${dots}</svg>
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weight, last ${DAYS} days" data-start="${start}" data-days="${DAYS}">${grid}${xl}${lines}${dots}<line id="cur" class="cur" y1="${T}" y2="${H - B}" x1="-9" x2="-9"/></svg>
+    <p class="readout" id="readout">Tap the chart to read a day.</p>
     <p class="legend"><span class="k-pt"></span>daily weigh-in <span class="k-avg"></span>7-day average</p>`;
+}
+function bindChart(el, daily) {
+  const svg = $('svg.chart', el);
+  if (!svg) return;
+  const pick = (e) => {
+    const box = svg.getBoundingClientRect(), days = Number(svg.dataset.days);
+    const vx = ((e.clientX - box.left) / box.width) * 340;
+    const i = Math.max(0, Math.min(days - 1, Math.round(((vx - 34) / (340 - 34 - 8)) * (days - 1))));
+    const d = C.addDays(svg.dataset.start, i), v = daily.get(d), avg = C.rolling7(daily, d).avg;
+    const px = 34 + (i / (days - 1)) * (340 - 34 - 8);
+    $('#cur', svg).setAttribute('x1', px);
+    $('#cur', svg).setAttribute('x2', px);
+    $('#readout', el).textContent = `${C.prettyDate(d)}: ${v != null ? v.toFixed(1) + ' kg' : 'no weigh-in'}${avg != null ? `, 7-day average ${avg.toFixed(2)} kg` : ''}`;
+  };
+  svg.onpointerdown = pick;
+  svg.onpointermove = (e) => { if (e.pointerType === 'mouse' || e.buttons) pick(e); };
+}
+
+// Calendar weeks, newest first, with the change from the week before.
+function weeklyTable(daily, today) {
+  const rows = [];
+  for (let i = 0, ws = C.weekStart(today); i < 9; i++, ws = C.addDays(ws, -7)) {
+    const r = C.rolling7(daily, C.addDays(ws, 6));
+    rows.push({ ws, ...r });
+  }
+  const shown = rows.slice(0, 8).filter((r) => r.n);
+  if (shown.length < 2) return '<p class="hint">Weekly averages show from your second week.</p>';
+  return `<table class="micro"><thead><tr><th>Week of</th><th>Average</th><th>Days</th><th>Change</th></tr></thead><tbody>${rows.slice(0, 8).map((r, i) => {
+    if (!r.n) return '';
+    const p = rows[i + 1], solid = p?.n >= C.MIN_DAYS_FOR_RATE && r.n >= C.MIN_DAYS_FOR_RATE;
+    return `<tr><td>${C.prettyDate(r.ws).slice(4)}</td><td>${r.avg.toFixed(2)} kg</td><td>${r.n}</td><td>${p?.n ? `${signed(r.avg - p.avg, 2)} kg${solid ? '' : ' ?'}` : '–'}</td></tr>`;
+  }).join('')}</tbody></table><p class="src">“?” means fewer than ${C.MIN_DAYS_FOR_RATE} weigh-ins in one of the two weeks, so don’t read much into it ${JC}.</p>`;
 }
 
 // ---------- Today ----------
@@ -99,8 +127,12 @@ async function viewToday(el) {
   const todays = s.weights.filter((w) => w.date === today);
   const rc = C.rateCheck(cur, prev, s.targets);
   const needsSetup = !s.profile.heightCm || s.targets.kcal == null;
+  const tips = needsSetup ? [] : coach(s, today, C.nowTime());
+  const meals = Object.entries(N.MEALS).map(([m, name]) => [m, name, N.sum(N.entriesOn(s, today).filter((e) => e.meal === m)).n]);
+  const lastWeigh = [...s.daily.keys()].pop();
+  const stale = lastWeigh && lastWeigh < C.addDays(today, -2);
   const daysSinceBackup = s.lastBackup ? Math.floor((Date.now() - Date.parse(s.lastBackup)) / 864e5) : null;
-  const backupDue = s.weights.length && (daysSinceBackup == null || daysSinceBackup >= 7);
+  const backupDue = (s.weights.length || s.log.length) && (daysSinceBackup == null || daysSinceBackup >= 7);
 
   let rate;
   if (rc) {
@@ -114,6 +146,13 @@ async function viewToday(el) {
   el.innerHTML = `
     <header class="top"><h1>Today</h1><span class="muted">${C.prettyDate(today)}</span></header>
     ${needsSetup ? `<section class="card warn"><b>Set up first.</b> Add your height and targets so the numbers mean something. <a href="#profile">Go to Profile →</a></section>` : ''}
+    ${tips.length ? `<section class="card coach"><h2>Coach</h2>${tips.map((x) => `<p class="tip ${x.cls}">${x.html}</p>`).join('')}</section>` : ''}
+    <section class="card">
+      <h2>Food</h2>
+      ${macroMeters(s, N.dayTotal(s, today))}
+      <div class="mealrow">${meals.map(([m, name, n]) => `<button class="mealbtn" data-meal="${m}"><b>${name}</b><span>${n.kcal ? `${int(n.kcal)} kcal · ${int(n.protein_g)} g P` : '+ Add'}</span></button>`).join('')}</div>
+    </section>
+    ${waterCard(s, today)}
     <section class="card">
       <h2>Log weight</h2>
       <form id="qw" class="row">
@@ -121,7 +160,7 @@ async function viewToday(el) {
         <button class="btn">Save</button>
       </form>
       <p class="hint">${todays.length ? `Logged today: ${todays.map((w) => w.kg.toFixed(1) + ' kg').join(', ')}` :
-        `Weigh in the morning, after the toilet, before eating or drinking: same conditions every day ${JC}.`}</p>
+        `${stale ? `<span class="v-warn">Last weigh-in was ${C.prettyDate(lastWeigh)}. The trend needs at least 3 a week.</span> ` : ''}Weigh in the morning, after the toilet, before eating or drinking: same conditions every day ${JC}.`}</p>
     </section>
     <section class="card">
       <h2>Weight trend</h2>
@@ -136,10 +175,12 @@ async function viewToday(el) {
     <section class="card">
       <h2>Targets</h2>
       ${targetsHTML(s) || '<p class="hint">No targets yet. <a href="#profile">Set them →</a></p>'}
+      ${measuredHTML(s)}
       <p class="src">Protein timing: about 20–40 g per meal, every 3–4 hours (${SRC.issn.short}).</p>
     </section>
-    ${backupDue ? `<section class="card warn"><b>Back up your data.</b> ${daysSinceBackup == null ? 'No backup yet.' : `Last backup ${daysSinceBackup} days ago.`} Weekly is a sensible habit ${JC}. <a href="#data">Back up →</a></section>` : ''}
-    <p class="hint center">Food and workouts arrive in the next phases.</p>`;
+    ${backupDue ? `<section class="card warn"><b>Back up your data.</b> ${daysSinceBackup == null ? 'No backup yet.' : `Last backup ${daysSinceBackup} days ago.`} Weekly is a sensible habit ${JC}. <a href="#data">Back up →</a></section>` : ''}`;
+  bindWater(el, s, today);
+  $$('[data-meal]', el).forEach((b) => { b.onclick = () => { Object.assign(ctx, { date: today, meal: b.dataset.meal, mode: 'log' }); location.hash = '#food/add'; }; });
 
   $('#qw', el).onsubmit = async (e) => {
     e.preventDefault();
@@ -153,6 +194,7 @@ async function viewToday(el) {
 
 // ---------- Weight ----------
 
+let chartDays = 60;
 async function viewWeight(el) {
   const s = await load();
   const today = C.todayISO();
@@ -167,8 +209,9 @@ async function viewWeight(el) {
         <button class="btn span2">Save</button>
       </form>
     </section>
-    <section class="card"><h2>Last 60 days</h2>${chartSVG(s.daily, today)}
+    <section class="card"><div class="mealhead"><h2>Trend</h2><span></span><div class="seg">${[30, 60, 180].map((d) => `<button data-days="${d}" class="${d === chartDays ? 'on' : ''}">${d}d</button>`).join('')}</div></div>${chartSVG(s.daily, today, chartDays)}
       <p class="src">7-day average = mean of the days weighed in the last 7 calendar days. It smooths out day-to-day water swings.</p></section>
+    <section class="card"><h2>Week by week</h2>${weeklyTable(s.daily, today)}</section>
     <section class="card">
       <h2>All weigh-ins (${list.length})</h2>
       ${list.length ? `<ul class="list" id="wl">${list.map((w) => `<li>
@@ -177,6 +220,8 @@ async function viewWeight(el) {
         : '<p class="hint">No weigh-ins yet.</p>'}
     </section>`;
 
+  bindChart(el, s.daily);
+  $$('[data-days]', el).forEach((b) => { if (b.tagName === 'BUTTON') b.onclick = () => { chartDays = Number(b.dataset.days); route(); }; });
   $('#wf', el).onsubmit = async (e) => {
     e.preventDefault();
     const date = e.target.date.value;
@@ -198,9 +243,35 @@ async function viewWeight(el) {
 
 // ---------- Data: import, export, backup ----------
 
+// Links PLAN, LOG and RECIPE lines to the food list. Lines that do not fit move to the errors.
+function linkRecords(s, res) {
+  const names = new Set(res.records.filter((r) => r.type === 'FOOD' || r.type === 'RECIPE').map((r) => N.norm(r.f.name)));
+  res.records = res.records.filter((r) => {
+    const fail = (msg) => { res.errors.push({ n: r.n, type: r.type, line: r.f.item || r.f.name, msg }); return false; };
+    if (r.type === 'RECIPE') {
+      const bad = r.f.items.find(([id]) => !s.cat.get(id)?.perG);
+      return bad ? fail(`"${bad[0]}" is not an ingredient id in the food list`) : true;
+    }
+    if (r.type !== 'PLAN' && r.type !== 'LOG') return true;
+    const x = N.resolveLine(s.cat, r.f);
+    if (x.error) return fail(names.has(N.norm(r.f.item)) ? 'Save the new food or recipe first, then import this line again' : x.error);
+    r.f.rec = x.rec;
+    return true;
+  });
+  // Half a plan would quietly replace a whole one.
+  if (res.errors.some((e) => e.type === 'PLAN')) {
+    const n = res.records.length;
+    res.records = res.records.filter((r) => r.type !== 'PLAN');
+    if (n !== res.records.length) res.warnings.push({ n: '–', msg: 'The plan is not saved until every PLAN line is right. Your current plan stays.' });
+  }
+  return res;
+}
+
 async function applyRecords(records) {
   const s = await load();
   let added = 0, updated = 0, skipped = 0;
+  const plan = records.filter((r) => r.type === 'PLAN').map(({ f }) => ({ ...f.rec, meal: f.meal, days: f.days }));
+  if (plan.length) { await db.replaceAll('plan', plan); added += plan.length; }
   for (const { type, f } of records) {
     if (type === 'WEIGHT') {
       const dup = s.weights.some((w) => w.date === f.date && Math.abs(w.kg - f.kg) < 0.001 && (w.time || '') === (f.time || ''));
@@ -213,6 +284,7 @@ async function applyRecords(records) {
       const t = { ...s.targets };
       if (f.kcal != null) t.kcal = Math.round(f.kcal);
       if (f.protein_min != null) { t.protein_min = f.protein_min; t.protein_max = f.protein_max; }
+      if (f.water_ml != null) t.waterMl = f.water_ml;
       if (f.src) t.src = f.src;
       t.setOn = C.todayISO();
       await db.setSetting('targets', t);
@@ -224,6 +296,18 @@ async function applyRecords(records) {
       const rec = { ...f, key, savedOn: C.todayISO() };
       if (existing) { rec.id = existing.id; await db.put('foods', rec); updated++; }
       else { rec.id = await db.add('foods', rec); s.foods.push(rec); added++; }
+    } else if (type === 'LOG') {
+      const dup = s.log.some((e) => e.date === f.date && e.meal === f.meal && e.name === f.rec.name && Math.abs(e.n.kcal - f.rec.n.kcal) < 0.5);
+      if (dup) { skipped++; continue; }
+      const rec = { ...f.rec, date: f.date, time: f.time || null, meal: f.meal };
+      rec.id = await db.add('log', rec);
+      s.log.push(rec);
+      added++;
+    } else if (type === 'RECIPE') {
+      const old = s.recipes.find((x) => N.norm(x.name) === N.norm(f.name));
+      const rec = { name: f.name, servings: f.servings, cooked_g: f.cooked_g || null, items: f.items, from: 'Claude import' };
+      if (old) { await db.put('recipes', { ...rec, id: old.id }); updated++; }
+      else { rec.id = await db.add('recipes', rec); s.recipes.push(rec); added++; }
     }
   }
   return [added && `${added} added`, updated && `${updated} updated`, skipped && `${skipped} already there`].filter(Boolean).join(', ') || 'Nothing to save';
@@ -264,11 +348,18 @@ async function viewData(el) {
     <section class="card">
       <h2>Saved foods (${s.foods.length})</h2>
       ${s.foods.length ? `<ul class="list" id="fl">${[...s.foods].sort((a, b) => a.name.localeCompare(b.name)).map((f) => `<li>
-          <span>${esc(f.name)}${f.brand ? ` <small class="muted">${esc(f.brand)}</small>` : ''}<br>
-          <small class="muted">per 100 ${esc(f.unit)}: ${f.kcal} kcal · ${f.protein_g} g protein · ${esc(f.src)}</small></span>
+          <a class="entry" href="#food/label/${f.id}"><span>${esc(f.name)}${f.brand ? ` <small class="muted">${esc(f.brand)}</small>` : ''}<br>
+          <small class="muted">per 100 ${esc(f.unit)}: ${int(f.kcal)} kcal · ${Number(fmt(f.protein_g, 1))} g protein · ${esc(f.src)}</small></span></a>
           <button class="x" data-id="${f.id}" aria-label="Delete">×</button></li>`).join('')}</ul>`
-        : '<p class="hint">Send a label photo to your Fitness Coach chat, then import the FOOD line Claude gives you. Logging food comes in Phase 2.</p>'}
+        : '<p class="hint">Type in a label here, or send a photo of it to your Fitness Coach chat and import the FOOD line you get back.</p>'}
+      <a class="btn ghost wide" href="#food/label/new">Add from label</a>
+    </section>
+    <section class="card">
+      <h2>Food list for Claude</h2>
+      <p class="hint">Copies every food and dish in the app with its id and values. Paste it once into your Fitness Coach project so meal plans use exact names and numbers.</p>
+      <button id="fcopy" class="btn ghost wide">Copy food list (${s.cat.all().length} items)</button>
     </section>`;
+  $('#fcopy', el).onclick = async () => { await copyText(N.foodListText(s.cat)); toast('Food list copied'); };
 
   // Import
   const imp = $('#imp', el), box = $('#impres', el);
@@ -277,7 +368,7 @@ async function viewData(el) {
     catch { toast('Tap and hold in the box, then Paste', true); }
   };
   $('#check', el).onclick = () => {
-    const res = F.parseImport(imp.value);
+    const res = linkRecords(s, F.parseImport(imp.value));
     if (!res.records.length && !res.errors.length) {
       box.innerHTML = '<p class="err">No FC1 lines found. Paste the line(s) starting with FC1|</p>';
       return;
@@ -286,6 +377,7 @@ async function viewData(el) {
       ${res.records.length ? `<ul class="list preview">${res.records.map((r) => `<li><span>✓ ${esc(F.describe(r))}</span></li>`).join('')}</ul>` : ''}
       ${res.errors.map((e) => `<p class="err">Line ${e.n}: ${esc(e.msg)}<br><code>${esc(e.line.slice(0, 90))}</code></p>`).join('')}
       ${res.warnings.map((w) => `<p class="hint">Line ${w.n}: ${esc(w.msg)}</p>`).join('')}
+      ${s.plan.length && res.records.some((r) => r.type === 'PLAN') ? `<p class="hint v-warn">The PLAN lines replace your current plan (${s.plan.length} items).</p>` : ''}
       ${res.records.length ? `${res.errors.length ? '<p class="hint">Lines with errors will be skipped.</p>' : ''}
         <button id="impsave" class="btn wide">Save ${res.records.length} item${res.records.length > 1 ? 's' : ''}</button>` : ''}`;
     const save = $('#impsave', el);
@@ -297,11 +389,7 @@ async function viewData(el) {
   const fill = () => { exp.value = F.weekExport(s, wk.value, VERSION); };
   wk.onchange = fill;
   fill();
-  $('#copy', el).onclick = async () => {
-    try { await navigator.clipboard.writeText(exp.value); }
-    catch { exp.select(); document.execCommand('copy'); }
-    toast('Copied. Paste it into your Fitness Coach chat');
-  };
+  $('#copy', el).onclick = async () => { await copyText(exp.value); toast('Copied. Paste it into your Fitness Coach chat'); };
   const sh = $('#share', el);
   if (sh) sh.onclick = () => navigator.share({ text: exp.value }).catch(() => {});
 
@@ -328,9 +416,9 @@ async function viewData(el) {
     try {
       const j = JSON.parse(await file.text());
       if (j.app !== 'fitness-coach' || !j.data) throw new Error('This is not a Fitness Coach backup file');
-      if (j.schema > 1) throw new Error('This backup is from a newer app version. Update the app first');
+      if (j.schema > 2) throw new Error('This backup is from a newer app version. Update the app first');
       const n = (j.data.weights || []).length;
-      if (!confirm(`Replace ALL data on this phone with the backup from ${String(j.exported || '').slice(0, 10)} (${n} weigh-ins)? Current data will be deleted.`)) return;
+      if (!confirm(`Replace ALL data on this phone with the backup from ${String(j.exported || '').slice(0, 10)} (${n} weigh-ins, ${(j.data.log || []).length} food entries)? Current data will be deleted.`)) return;
       await db.restore(j.data);
       toast('Restored');
       route();
@@ -353,7 +441,9 @@ async function viewData(el) {
 
   $('#fl', el)?.addEventListener('click', async (e) => {
     const b = e.target.closest('.x');
-    if (!b || !confirm('Delete this saved food?')) return;
+    if (!b) return;
+    const used = s.recipes.filter((x) => x.items.some(([id]) => id === 'L' + b.dataset.id)).map((x) => x.name);
+    if (!confirm(`Delete this saved food?${used.length ? ` It is used in: ${used.join(', ')}. Those recipes will miss it.` : ''} Meals already logged stay.`)) return;
     await db.del('foods', Number(b.dataset.id));
     toast('Deleted');
     route();
@@ -362,7 +452,7 @@ async function viewData(el) {
 
 async function makeBackupFile() {
   const data = await db.dump();
-  const body = JSON.stringify({ app: 'fitness-coach', schema: 1, version: VERSION, exported: new Date().toISOString(), data });
+  const body = JSON.stringify({ app: 'fitness-coach', schema: 2, version: VERSION, exported: new Date().toISOString(), data });
   return new File([body], `fitness-coach-backup-${C.todayISO()}.json`, { type: 'application/json' });
 }
 
@@ -393,8 +483,11 @@ async function viewProfile(el) {
           <label class="span2">Calories (kcal/day)<input name="kcal" type="number" inputmode="numeric" min="1000" max="5000" value="${t.kcal ?? ''}"></label>
           <label>Protein from (g)<input name="protein_min" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_min ?? ''}"></label>
           <label>Protein to (g)<input name="protein_max" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_max ?? ''}"></label>
+          <label>Water, drinks (ml/day)<input name="waterMl" type="number" inputmode="numeric" min="500" max="6000" value="${t.waterMl}"></label>
+          <label>Goal weight (kg)<input name="goalKg" type="number" inputmode="decimal" step="any" min="40" max="200" value="${t.goalKg ?? ''}" placeholder="optional"></label>
           <label class="span2">Where these targets came from<input name="src" type="text" value="${esc(t.src || '')}" placeholder="e.g. agreed with coach, Dec 2026"></label>
         </div>
+        <p class="src">Water: ${SRC.efsa.short} gives 2.5 L a day for men, counting the water in food. ${N.WATER_DEFAULT} ml from drinks is a ${JC}; drink more on hot or training days.</p>
         <div id="est" class="est"></div>
       </section>
       <button class="btn wide">Save</button>
@@ -413,7 +506,7 @@ async function viewProfile(el) {
     lo ??= hi; hi ??= lo;
     return {
       profile: { dob: d.dob || null, sex: d.sex || null, heightCm: num(d.heightCm), activity: d.activity || null },
-      targets: { ...t, kcal: num(d.kcal), protein_min: lo, protein_max: hi, src: d.src.trim() || null },
+      targets: { ...t, kcal: num(d.kcal), protein_min: lo, protein_max: hi, waterMl: num(d.waterMl) ?? N.WATER_DEFAULT, goalKg: num(d.goalKg), src: d.src.trim() || null },
     };
   };
   const update = () => {
@@ -429,6 +522,8 @@ async function viewProfile(el) {
     if (profile.heightCm != null && !(profile.heightCm >= 100 && profile.heightCm <= 250)) return toast('Height must be 100–250 cm', true);
     if (targets.kcal != null && !(targets.kcal >= 1000 && targets.kcal <= 5000)) return toast('Calories must be 1000–5000', true);
     if (targets.protein_min != null && (targets.protein_min < 20 || targets.protein_max > 400 || targets.protein_min > targets.protein_max)) return toast('Check the protein range', true);
+    if (!(targets.waterMl >= 500 && targets.waterMl <= 6000)) return toast('Water must be 500–6000 ml', true);
+    if (targets.goalKg != null && !(targets.goalKg >= 40 && targets.goalKg <= 200)) return toast('Goal weight must be 40–200 kg', true);
     const changed = targets.kcal !== t.kcal || targets.protein_min !== t.protein_min || targets.protein_max !== t.protein_max;
     if (changed) targets.setOn = C.todayISO();
     await db.setSetting('profile', profile);
@@ -440,22 +535,38 @@ async function viewProfile(el) {
 
 // ---------- routing & app shell ----------
 
-const VIEWS = { today: viewToday, weight: viewWeight, data: viewData, profile: viewProfile };
+const VIEWS = { today: viewToday, food: viewFood, weight: viewWeight, data: viewData, profile: viewProfile };
 
 async function route() {
-  const name = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'today';
-  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + name));
+  const [first, ...args] = location.hash.slice(1).split('/');
+  const name = VIEWS[first] ? first : 'today', key = [name, ...args].join('/');
+  $$('.tabs a').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === '#' + name));
   const main = $('#main');
-  const scroll = main.dataset.view === name ? window.scrollY : 0;
-  main.dataset.view = name;
+  const scroll = main.dataset.view === key ? window.scrollY : 0;
+  main.dataset.view = key;
   try {
-    await VIEWS[name](main);
+    await VIEWS[name](main, args);
   } catch (err) {
     console.error(err);
     main.innerHTML = `<section class="card warn"><b>Something went wrong.</b><p class="err">${esc(err.message)}</p></section>`;
   }
   window.scrollTo(0, scroll);
 }
+setRefresh(route);
+
+document.addEventListener('click', async (e) => {
+  const day = e.target.closest('a[data-date]'), use = e.target.closest('[data-usekcal]');
+  if (day) ctx.date = day.dataset.date;
+  else if (e.target.closest('.tabs a[href="#food"]')) ctx.date = C.todayISO();
+  else if (use) {
+    const kcal = Number(use.dataset.usekcal);
+    if (!confirm(`Change your calorie target to ${kcal} kcal a day?`)) return;
+    const s = await load();
+    await db.setSetting('targets', { ...s.targets, kcal, src: 'measured maintenance from my own log', setOn: C.todayISO() });
+    toast('Target updated');
+    route();
+  }
+});
 
 function banner(html, onAction) {
   const b = $('#banner');

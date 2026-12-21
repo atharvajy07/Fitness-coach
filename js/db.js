@@ -1,7 +1,7 @@
 // All app data lives in IndexedDB on the phone. Nothing is sent anywhere.
 const NAME = 'fitness-coach';
-const DB_VERSION = 1;
-export const STORES = ['settings', 'weights', 'foods'];
+const DB_VERSION = 2;
+export const STORES = ['settings', 'weights', 'foods', 'log', 'recipes', 'water', 'plan', 'days'];
 
 let dbp;
 export function open() {
@@ -14,8 +14,18 @@ export function open() {
         db.createObjectStore('weights', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
         db.createObjectStore('foods', { keyPath: 'id', autoIncrement: true }).createIndex('key', 'key');
       }
+      if (e.oldVersion < 2) { // Phase 2: food
+        db.createObjectStore('log', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
+        db.createObjectStore('recipes', { keyPath: 'id', autoIncrement: true });
+        db.createObjectStore('water', { keyPath: 'id', autoIncrement: true }).createIndex('date', 'date');
+        db.createObjectStore('plan', { keyPath: 'id', autoIncrement: true });
+        db.createObjectStore('days', { keyPath: 'date' });
+      }
     };
-    r.onsuccess = () => resolve(r.result);
+    r.onsuccess = () => {
+      r.result.onversionchange = () => r.result.close(); // let a newer app version upgrade the database
+      resolve(r.result);
+    };
     r.onerror = () => reject(r.error);
     r.onblocked = () => reject(new Error('Close other tabs of this app and reload.'));
   });
@@ -42,6 +52,15 @@ async function write(store, fn) {
 export const add = (store, value) => write(store, (s) => s.add(value));
 export const put = (store, value) => write(store, (s) => s.put(value));
 export const del = (store, id) => write(store, (s) => s.delete(id));
+// Replaces the contents of one store in a single transaction.
+export async function replaceAll(store, values) {
+  const db = await open();
+  const t = db.transaction(store, 'readwrite');
+  const finished = done(t);
+  t.objectStore(store).clear();
+  for (const v of values) t.objectStore(store).add(v);
+  await finished;
+}
 export const setSetting = (key, value) => write('settings', (s) => s.put(value, key));
 
 export async function getSettings() {

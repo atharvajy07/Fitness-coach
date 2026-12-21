@@ -55,7 +55,7 @@ export function rateCheck(cur, prev, targets) {
   if (cur.n < MIN_DAYS_FOR_RATE || prev.n < MIN_DAYS_FOR_RATE) return null;
   const kgDelta = cur.avg - prev.avg;
   const pct = (kgDelta / prev.avg) * 100;
-  const loss = -pct, min = targets.rateMin, max = targets.rateMax;
+  const loss = Math.round(-pct * 10) / 10, min = targets.rateMin, max = targets.rateMax;
   const verdict = loss < min ? 'slower' : loss > max ? 'faster' : 'on';
   return { kgDelta, pct, verdict, min, max };
 }
